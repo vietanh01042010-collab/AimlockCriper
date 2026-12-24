@@ -32,24 +32,43 @@ enum FeatureType: String, CaseIterable, Identifiable {
 
     var description: String {
         switch self {
-        case .aimlock: return "Mô phỏng khóa tâm trên bảng trạng thái"
-        case .nheTam: return "Mô phỏng giảm lực kéo tâm ngắm"
-        case .tangNhay: return "Mô phỏng tăng hệ số độ nhạy"
-        case .giamRung: return "Mô phỏng tăng độ ổn định khung ngắm"
-        case .giamLo: return "Mô phỏng giảm độ lệch vượt mục tiêu"
-        case .bamDau: return "Mô phỏng căn chỉnh vùng điểm ngắm"
+        case .aimlock: return "C++ tự kéo tâm về mục tiêu trong sân tập"
+        case .nheTam: return "C++ giảm lực cản khi kéo tâm ngắm"
+        case .tangNhay: return "C++ nhân hệ số độ nhạy cảm ứng"
+        case .giamRung: return "C++ triệt tiêu 80% độ giật khi bắn thử"
+        case .giamLo: return "C++ hãm tốc độ để không kéo vượt tâm"
+        case .bamDau: return "C++ khóa vùng đầu mục tiêu trong sân tập"
         }
     }
 }
 
 final class GamingSimulatorViewModel: ObservableObject {
+    private let cppEngine = AimEngineBridge()
+
     @Published var states: [FeatureType: Bool] = Dictionary(
         uniqueKeysWithValues: FeatureType.allCases.map { ($0, false) }
     )
+    @Published var soundEnabled: Bool = true {
+        didSet { SoundManager.shared.isMuted = !soundEnabled }
+    }
+
     @Published var simulatedSensitivity: Double = 1.0
     @Published var simulatedStability: Int = 50
     @Published var simulatedPrecision: Int = 50
-    @Published var logs: [String] = ["[Hệ thống] Sẵn sàng - Chế độ mô phỏng UI"]
+
+    // Trạng thái sân tập mô phỏng 2D (kích thước chuẩn 300 x 170)
+    @Published var crosshair: CGPoint = CGPoint(x: 90, y: 110)
+    @Published var targetCenter: CGPoint = CGPoint(x: 210, y: 95)
+    @Published var lastHitLabel: String = "Kéo tâm & bấm BẮN THỬ"
+    @Published var hitsCount: Int = 0
+    @Published var headshotsCount: Int = 0
+    @Published var logs: [String] = ["[C++ Engine] Đã nạp AimEngine.cpp + Âm thanh"]
+
+    private var lastDragLocation: CGPoint?
+
+    var targetHead: CGPoint {
+        CGPoint(x: targetCenter.x, y: targetCenter.y - 26)
+    }
 
     var activeCount: Int {
         states.values.filter { $0 }.count
@@ -57,67 +76,97 @@ final class GamingSimulatorViewModel: ObservableObject {
 
     func toggle(_ feature: FeatureType, isOn: Bool) {
         states[feature] = isOn
-        switch feature {
-        case .aimlock: simulateAimlock(enabled: isOn)
-        case .nheTam: simulateNheTam(enabled: isOn)
-        case .tangNhay: simulateTangNhay(enabled: isOn)
-        case .giamRung: simulateGiamRung(enabled: isOn)
-        case .giamLo: simulateGiamLo(enabled: isOn)
-        case .bamDau: simulateBamDau(enabled: isOn)
-        }
-        recalculateMetrics()
-    }
-
-    func simulateAimlock(enabled: Bool) {
-        appendLog(enabled ? "[Aimlock] Bật mô phỏng khóa tâm" : "[Aimlock] Đã tắt")
-    }
-
-    func simulateNheTam(enabled: Bool) {
-        appendLog(enabled ? "[Nhẹ tâm] Bật mô phỏng giảm lực kéo (+15% mượt)" : "[Nhẹ tâm] Đã tắt")
-    }
-
-    func simulateTangNhay(enabled: Bool) {
-        appendLog(enabled ? "[Tăng nhạy] Bật mô phỏng tăng độ nhạy (x1.5)" : "[Tăng nhạy] Đã tắt")
-    }
-
-    func simulateGiamRung(enabled: Bool) {
-        appendLog(enabled ? "[Giảm rung] Bật mô phỏng ổn định (+25%)" : "[Giảm rung] Đã tắt")
-    }
-
-    func simulateGiamLo(enabled: Bool) {
-        appendLog(enabled ? "[Giảm lố] Bật mô phỏng hãm vượt tâm" : "[Giảm lố] Đã tắt")
-    }
-
-    func simulateBamDau(enabled: Bool) {
-        appendLog(enabled ? "[Bám đầu] Bật mô phỏng căn chỉnh vùng đầu" : "[Bám đầu] Đã tắt")
+        syncCppFlags()
+        SoundManager.shared.playToggle(isOn: isOn)
+        appendLog(isOn ? "[C++ \(feature.rawValue)] Đã kích hoạt" : "[\(feature.rawValue)] Đã tắt")
     }
 
     func setAll(_ enabled: Bool) {
         for feature in FeatureType.allCases {
             states[feature] = enabled
         }
-        recalculateMetrics()
-        appendLog(enabled ? "[Hệ thống] Đã bật toàn bộ mô phỏng" : "[Hệ thống] Đã tắt toàn bộ mô phỏng")
+        syncCppFlags()
+        SoundManager.shared.playToggle(isOn: enabled)
+        appendLog(enabled ? "[C++ Engine] Bật toàn bộ 6 chức năng" : "[C++ Engine] Tắt toàn bộ")
     }
 
-    private func recalculateMetrics() {
-        var sens = 1.0
-        var stab = 50
-        var prec = 50
-        if states[.tangNhay] == true { sens += 0.5 }
-        if states[.nheTam] == true { sens += 0.25 }
-        if states[.giamRung] == true { stab += 25 }
-        if states[.giamLo] == true { stab += 25 }
-        if states[.aimlock] == true { prec += 25 }
-        if states[.bamDau] == true { prec += 25 }
-        simulatedSensitivity = sens
-        simulatedStability = min(stab, 100)
-        simulatedPrecision = min(prec, 100)
+    func handleDrag(location: CGPoint, arenaSize: CGSize) {
+        if let prev = lastDragLocation {
+            let delta = CGPoint(x: location.x - prev.x, y: location.y - prev.y)
+            let updated = cppEngine.processMove(
+                from: crosshair,
+                delta: delta,
+                targetBody: targetCenter,
+                targetHead: targetHead
+            )
+            crosshair = CGPoint(
+                x: min(max(updated.x, 12), arenaSize.width - 12),
+                y: min(max(updated.y, 12), arenaSize.height - 12)
+            )
+        }
+        lastDragLocation = location
+    }
+
+    func endDrag() {
+        lastDragLocation = nil
+    }
+
+    func fireShot(arenaSize: CGSize) {
+        SoundManager.shared.playFire()
+
+        let headDist = hypot(crosshair.x - targetHead.x, crosshair.y - targetHead.y)
+        let bodyDist = hypot(crosshair.x - targetCenter.x, crosshair.y - targetCenter.y)
+
+        if headDist <= 16 {
+            headshotsCount += 1
+            hitsCount += 1
+            lastHitLabel = "HEADSHOT! (Trúng đầu)"
+            SoundManager.shared.playHit(headshot: true)
+            appendLog("[Bắn thử] HEADSHOT! Tổng: \(headshotsCount)")
+            moveTargetRandomly(arenaSize: arenaSize)
+        } else if bodyDist <= 28 {
+            hitsCount += 1
+            lastHitLabel = "HIT! (Trúng thân)"
+            SoundManager.shared.playHit(headshot: false)
+            appendLog("[Bắn thử] Trúng thân mục tiêu")
+            moveTargetRandomly(arenaSize: arenaSize)
+        } else {
+            lastHitLabel = "TRƯỢT MỤC TIÊU"
+        }
+
+        // Tính độ giật bằng C++ Engine
+        let rawX = Double.random(in: -18...18)
+        let rawY = Double.random(in: -26...(-10))
+        let recoiled = cppEngine.processRecoil(from: crosshair, jitterX: rawX, jitterY: rawY)
+        crosshair = CGPoint(
+            x: min(max(recoiled.x, 12), arenaSize.width - 12),
+            y: min(max(recoiled.y, 12), arenaSize.height - 12)
+        )
+    }
+
+    private func moveTargetRandomly(arenaSize: CGSize) {
+        let rx = CGFloat.random(in: 55...(max(60, arenaSize.width - 55)))
+        let ry = CGFloat.random(in: 55...(max(60, arenaSize.height - 40)))
+        targetCenter = CGPoint(x: rx, y: ry)
+    }
+
+    private func syncCppFlags() {
+        cppEngine.updateFlags(
+            aimlock: states[.aimlock] ?? false,
+            nheTam: states[.nheTam] ?? false,
+            tangNhay: states[.tangNhay] ?? false,
+            giamRung: states[.giamRung] ?? false,
+            giamLo: states[.giamLo] ?? false,
+            bamDau: states[.bamDau] ?? false
+        )
+        simulatedSensitivity = cppEngine.sensitivityMultiplier()
+        simulatedStability = cppEngine.stabilityScore()
+        simulatedPrecision = cppEngine.precisionScore()
     }
 
     private func appendLog(_ message: String) {
         logs.insert(message, at: 0)
-        if logs.count > 8 {
+        if logs.count > 6 {
             logs.removeLast()
         }
     }
@@ -135,8 +184,9 @@ struct ContentView: View {
         ZStack {
             bgDark.ignoresSafeArea()
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     headerView
+                    arenaView
                     metricsBar
                     quickActions
                     featureList
@@ -149,25 +199,117 @@ struct ContentView: View {
     }
 
     private var headerView: some View {
-        VStack(spacing: 6) {
-            Text("AIMLOCK CRIPER")
-                .font(.system(size: 26, weight: .black, design: .rounded))
-                .foregroundStyle(
-                    LinearGradient(colors: [neonCyan, neonRed], startPoint: .leading, endPoint: .trailing)
-                )
-            Text("Creator: đình nguywwn • UI Simulator")
-                .font(.caption)
-                .fontWeight(.semibold)
-                .foregroundColor(.gray)
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("AIMLOCK CRIPER")
+                    .font(.system(size: 23, weight: .black, design: .rounded))
+                    .foregroundStyle(
+                        LinearGradient(colors: [neonCyan, neonRed], startPoint: .leading, endPoint: .trailing)
+                    )
+                Text("Creator: đình nguywwn • C++ Engine")
+                    .font(.caption)
+                    .foregroundColor(.gray)
+            }
+            Spacer()
+            Button(action: { vm.soundEnabled.toggle() }) {
+                Image(systemName: vm.soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                    .font(.title3)
+                    .foregroundColor(vm.soundEnabled ? neonCyan : .gray)
+                    .padding(10)
+                    .background(bgDark)
+                    .cornerRadius(10)
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
+        .padding(14)
         .background(cardDark)
         .overlay(
             RoundedRectangle(cornerRadius: 16)
                 .stroke(LinearGradient(colors: [neonCyan.opacity(0.6), neonRed.opacity(0.6)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
         )
         .cornerRadius(16)
+    }
+
+    // Sân tập tương tác trực tiếp để cảm nhận tác dụng của C++ Engine
+    private var arenaView: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("SÂN TẬP MÔ PHỎNG (C++)")
+                    .font(.caption.bold())
+                    .foregroundColor(neonCyan)
+                Spacer()
+                Text("HS: \(vm.headshotsCount) | Hit: \(vm.hitsCount)")
+                    .font(.caption2.monospaced())
+                    .foregroundColor(.yellow)
+            }
+
+            GeometryReader { geo in
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Color.black.opacity(0.65))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(neonCyan.opacity(0.4), lineWidth: 1))
+
+                    // Mục tiêu thân + đầu
+                    Circle()
+                        .fill(Color.orange.opacity(0.35))
+                        .overlay(Circle().stroke(Color.orange, lineWidth: 1.5))
+                        .frame(width: 44, height: 44)
+                        .position(vm.targetCenter)
+
+                    Circle()
+                        .fill(neonRed.opacity(0.55))
+                        .overlay(Circle().stroke(neonRed, lineWidth: 1.5))
+                        .frame(width: 22, height: 22)
+                        .position(vm.targetHead)
+
+                    // Tâm ngắm
+                    ZStack {
+                        Circle()
+                            .stroke(neonCyan, lineWidth: 1.8)
+                            .frame(width: 24, height: 24)
+                        Circle()
+                            .fill(neonCyan)
+                            .frame(width: 4, height: 4)
+                    }
+                    .position(vm.crosshair)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            vm.handleDrag(location: value.location, arenaSize: geo.size)
+                        }
+                        .onEnded { _ in
+                            vm.endDrag()
+                        }
+                )
+                .overlay(alignment: .bottomTrailing) {
+                    Button(action: { vm.fireShot(arenaSize: geo.size) }) {
+                        Text("BẮN THỬ")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(neonRed)
+                            .foregroundColor(.white)
+                            .cornerRadius(8)
+                    }
+                    .padding(8)
+                }
+                .overlay(alignment: .topLeading) {
+                    Text(vm.lastHitLabel)
+                        .font(.caption2.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.6))
+                        .cornerRadius(6)
+                        .padding(8)
+                }
+            }
+            .frame(height: 170)
+        }
+        .padding(12)
+        .background(cardDark)
+        .cornerRadius(14)
     }
 
     private var metricsBar: some View {
@@ -220,7 +362,7 @@ struct ContentView: View {
     }
 
     private var featureList: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             ForEach(Array(FeatureType.allCases.enumerated()), id: \.element.id) { index, feature in
                 let isOn = Binding<Bool>(
                     get: { vm.states[feature] ?? false },
@@ -255,13 +397,10 @@ struct ContentView: View {
     }
 
     private var logConsole: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("SIMULATION LOG (\(vm.activeCount)/6 ON)")
-                    .font(.caption.bold())
-                    .foregroundColor(neonCyan)
-                Spacer()
-            }
+        VStack(alignment: .leading, spacing: 5) {
+            Text("C++ ENGINE LOG (\(vm.activeCount)/6 ON)")
+                .font(.caption.bold())
+                .foregroundColor(neonCyan)
             ForEach(vm.logs, id: \.self) { line in
                 Text(line)
                     .font(.system(size: 11, design: .monospaced))
