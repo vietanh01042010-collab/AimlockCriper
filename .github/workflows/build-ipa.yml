@@ -5,9 +5,12 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ipa:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
@@ -43,3 +46,12 @@ jobs:
         with:
           name: AimlockCriper-IPA
           path: AimlockCriper.ipa
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v1.0.0 AimlockCriper.ipa \
+            --title "Aimlock Criper v1.0.0" \
+            --notes "Aimlock Criper (UI Simulator) - Creator: đình nguywwn" \
+            || gh release upload v1.0.0 AimlockCriper.ipa --clobber
